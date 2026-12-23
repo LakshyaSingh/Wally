@@ -1,0 +1,206 @@
+import AppKit
+import ServiceManagement
+
+/// Headless helper (the same Wally binary run with `--agent`, started by launchd as a login item).
+///
+/// macOS keeps wallpapers per display arrangement, so plugging in a display, waking, or switching Spaces
+/// can show the default wallpaper again. While the Wally app is open it fixes this itself; this helper
+/// does the same after you quit Wally. It stays idle whenever the Wally app is running, and reads the
+/// app's saved state fresh each time, so the two never fight.
+final class AgentDelegate: NSObject, NSApplicationDelegate {
+    private let store = Store()
+    private var observers: [NSObjectProtocol] = []
+    private var appearanceWatcher: AppearanceWatcher?
+    private var quiet: QuietTime?
+
+    private var appIsRunning: Bool {
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == KeepAliveAgent.appBundleID && $0.processIdentifier != me
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        store.adoptLastRendered()
+        store.log = { [weak self] in self?.log($0) }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append(ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.appIsRunning else { return }
+            self.store.reloadFromDisk()
+            // Follow the saved choice, not whatever this helper applied last: Wally may have changed it since.
+            if self.store.adoptCurrentRenders() { self.store.reapplyLastSoon() } else { self.store.applySoon() }
+        })
+        // Wally just quit: make sure its last choice is on screen, even if it quit before finishing.
+        observers.append(ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.bundleIdentifier == KeepAliveAgent.appBundleID { self?.restore(reason: "Wally quit") }
+        })
+        observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.restore(reason: "wake")
+        })
+        // Light & Dark wallpapers, while Wally itself is closed.
+        appearanceWatcher = AppearanceWatcher { [weak self] dark in
+            guard let self, !self.appIsRunning else { return }
+            self.store.reloadFromDisk()
+            if self.store.applyAppearance() { self.log("switched to the \(dark ? "Dark" : "Light") mode wallpaper") }
+        }
+        // Puts macOS's wallpaper store back in order at moments you can't see it (screen locked,
+        // display asleep, or idle). Runs even while the app is open; only the helper does it when installed.
+        quiet = QuietTime(beforeSleep: { [weak self] in self?.store.tidyWallpaperStoreBeforeSleep() }) { [weak self] in
+            self?.store.tidyWallpaperStore()
+        }
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.restore(reason: "screen parameters changed")
+        })
+        // A second, lower-level trigger straight from the window server.
+        CGDisplayRegisterReconfigurationCallback({ _, flags, _ in
+            guard !flags.contains(.beginConfigurationFlag) else { return }
+            DispatchQueue.main.async { Main.agentDelegate?.restore(reason: "display reconfigured") }
+        }, nil)
+
+        log("helper started")
+        // Covers login and the moment right after the app quits with a new display attached.
+        restore(reason: "launch")
+    }
+
+    // MARK: Restoring
+
+    private var passes: [DispatchWorkItem] = []
+    private var lastAppliedKeys: Set<String> = []
+
+    /// Re-applies wallpapers in a few passes. Right after a display is plugged in, AppKit's screen list
+    /// can lag behind the hardware, so each pass compares it with CoreGraphics' list and only stops
+    /// rendering once every connected display has been covered.
+    func restore(reason: String) {
+        guard !appIsRunning else { return }
+        passes.forEach { $0.cancel() }
+        passes = []
+        lastAppliedKeys = []
+        for (i, delay) in [0.3, 1.5, 4.0, 8.0].enumerated() {
+            let work = DispatchWorkItem { [weak self] in self?.pass(i, reason: reason) }
+            passes.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func pass(_ index: Int, reason: String) {
+        guard !appIsRunning else { return }
+        store.reloadFromDisk()
+        store.refreshDisplays()
+        // Appearance may have changed while asleep or before login.
+        if store.applyAppearance() { lastAppliedKeys = Set(store.displays.map(\.id)); return }
+        guard !store.state.assignments.isEmpty else { return }
+        let appKitKeys = Set(store.displays.map(\.id))
+        let hardwareKeys = cgDisplayKeys()
+        let missing = hardwareKeys.subtracting(appKitKeys)
+        log("pass \(index + 1) (\(reason)): AppKit sees \(appKitKeys.count) display(s), hardware \(hardwareKeys.count)" +
+            (missing.isEmpty ? "" : ", not yet visible: \(missing.count)"))
+        guard appKitKeys != lastAppliedKeys else { return }   // nothing new since the last pass
+        if store.adoptCurrentRenders() { store.reapplyLast() }   // instant when already rendered
+        store.apply()         // render for new displays or resolutions
+        lastAppliedKeys = appKitKeys
+    }
+
+    private func cgDisplayKeys() -> Set<String> {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        return Set(ids.prefix(Int(count)).compactMap { id -> String? in
+            if CGDisplayIsInMirrorSet(id) != 0 && CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay { return nil }
+            guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return "display-\(id)" }
+            return CFUUIDCreateString(nil, uuid) as String
+        })
+    }
+
+    // MARK: Log (~/Library/Logs/Wally/helper.log)
+
+    private let logURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Wally")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("helper.log")
+    }()
+
+    private func log(_ message: String) {
+        // Keep the log small: start over once it passes 256 KB.
+        if let size = (try? FileManager.default.attributesOfItem(atPath: logURL.path))?[.size] as? Int, size > 256_000 {
+            try? FileManager.default.removeItem(at: logURL)
+        }
+        let line = "\(ISO8601DateFormatter().string(from: Date()))  \(message)\n"
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+        } else {
+            try? Data(line.utf8).write(to: logURL)
+        }
+    }
+}
+
+/// Installs the helper as a standard per-user LaunchAgent (~/Library/LaunchAgents/local.wally.helper.plist).
+///
+/// The helper lives in its own bundle (Wally.app/Contents/Library/LoginItems/WallyHelper.app) so macOS
+/// doesn't mistake it for an already-open Wally. SMAppService can't launch that nested helper for a
+/// locally signed app (its launch constraint pins a different code hash), so we use a classic LaunchAgent.
+/// The plist is rewritten with the current path on every launch, so moving Wally.app keeps it working.
+enum KeepAliveAgent {
+    static let appBundleID = "local.wally.app"
+    static let label = "local.wally.helper"
+    private static let legacy = SMAppService.agent(plistName: "local.wally.agent.plist")
+
+    static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    }
+
+    static var helperExecutable: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LoginItems/WallyHelper.app/Contents/MacOS/Wally")
+    }
+
+    static var isInstalled: Bool { FileManager.default.fileExists(atPath: plistURL.path) }
+
+    /// True when Wally was opened straight from a disk image, or macOS is running it from a temporary copy
+    /// ("app translocation"). That location disappears, so the helper must not be tied to it.
+    static func isTemporaryLocation(_ path: String) -> Bool {
+        path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
+    }
+
+    static func install() throws {
+        guard !isTemporaryLocation(Bundle.main.bundlePath) else { return }
+
+        // Clean up the earlier SMAppService registration, if any.
+        if legacy.status == .enabled || legacy.status == .requiresApproval { try? legacy.unregister() }
+
+        let domain = "gui/\(getuid())"
+        let plist: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [helperExecutable.path, "--agent"],
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "ProcessType": "Background",
+            "LimitLoadToSessionType": "Aqua",
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        let changed = (try? Data(contentsOf: plistURL)) != data
+        let loaded = launchctl(["print", "\(domain)/\(label)"]) == 0
+        guard changed || !loaded else { return }
+
+        try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: plistURL, options: .atomic)
+        if loaded { launchctl(["bootout", "\(domain)/\(label)"]) }
+        // bootout returns before the old helper is fully gone, and bootstrap fails until it is, so retry.
+        for _ in 0..<10 {
+            if launchctl(["bootstrap", domain, plistURL.path]) == 0 { break }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+    }
+
+    @discardableResult
+    private static func launchctl(_ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
+    }
+}
