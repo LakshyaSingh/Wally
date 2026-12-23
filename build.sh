@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.0"
+VERSION="1.0.1"
 DMG=0
 ARCHS=()
 if [[ "${1:-}" == "--dmg" ]]; then
@@ -59,8 +59,11 @@ fi
 # (If it shared Wally.app's identity, macOS would treat the helper as "Wally is already open" and never
 # launch the real app.)
 HELPER="$APP/Contents/Library/LoginItems/WallyHelper.app"
-mkdir -p "$HELPER/Contents/MacOS"
+mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
 cp "$BIN" "$HELPER/Contents/MacOS/Wally"
+# Same icon as Wally, for the "background item added" notification and System Settings.
+cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
+[[ -f "$APP/Contents/Resources/Assets.car" ]] && cp "$APP/Contents/Resources/Assets.car" "$HELPER/Contents/Resources/"
 cat > "$HELPER/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,10 +71,12 @@ cat > "$HELPER/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleName</key><string>Wally Helper</string>
     <key>CFBundleIdentifier</key><string>local.wally.helper</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundleExecutable</key><string>Wally</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
 </dict>
@@ -107,7 +112,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -115,7 +120,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+for INFO in "$APP/Contents/Info.plist" "$HELPER/Contents/Info.plist"; do
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$INFO"
+done
 codesign --force --deep --sign - "$APP"
 echo "Built $PWD/$APP"
 

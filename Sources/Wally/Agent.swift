@@ -178,6 +178,8 @@ enum KeepAliveAgent {
             "KeepAlive": true,
             "ProcessType": "Background",
             "LimitLoadToSessionType": "Aqua",
+            // Lets System Settings › Login Items show the helper as part of Wally.
+            "AssociatedBundleIdentifiers": appBundleID,
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         let changed = (try? Data(contentsOf: plistURL)) != data
