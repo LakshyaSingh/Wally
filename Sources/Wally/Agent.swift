@@ -12,6 +12,7 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     private var observers: [NSObjectProtocol] = []
     private var appearanceWatcher: AppearanceWatcher?
     private var quiet: QuietTime?
+    private var appWatch: DispatchSourceFileSystemObject?
 
     private var appIsRunning: Bool {
         let me = ProcessInfo.processInfo.processIdentifier
@@ -60,8 +61,41 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         }, nil)
 
         log("helper started")
+        watchForRemoval()
         // Covers login and the moment right after the app quits with a new display attached.
         restore(reason: "launch")
+    }
+
+    // MARK: Uninstalling
+
+    /// Moving Wally to the Trash (or deleting it) also uninstalls this helper. Updating replaces the app at
+    /// the same path within moments, so the helper only goes if Wally is still missing a little later.
+    private func watchForRemoval() {
+        guard let app = KeepAliveAgent.appContainingHelper else { return }
+        appWatch?.cancel()
+        appWatch = nil
+        let fd = open(app.path, O_EVTONLY)
+        guard fd >= 0 else { return checkForRemoval(app) }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.rename, .delete], queue: .main)
+        source.setCancelHandler { close(fd) }
+        source.setEventHandler { [weak self] in
+            self?.appWatch?.cancel()
+            self?.appWatch = nil
+            self?.checkForRemoval(app)
+        }
+        appWatch = source
+        source.resume()
+    }
+
+    private func checkForRemoval(_ app: URL) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            if FileManager.default.fileExists(atPath: app.path) {
+                self?.watchForRemoval()   // replaced by another version: watch the new copy
+            } else {
+                self?.log("Wally was removed, uninstalling the helper")
+                KeepAliveAgent.uninstall()
+            }
+        }
     }
 
     // MARK: Restoring
@@ -164,6 +198,24 @@ enum KeepAliveAgent {
         path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
     }
 
+    private static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    /// In the helper: the Wally.app it lives in (Wally.app/Contents/Library/LoginItems/WallyHelper.app).
+    static var appContainingHelper: URL? {
+        guard Bundle.main.bundleIdentifier == label else { return nil }
+        let app = (0..<4).reduce(Bundle.main.bundleURL) { url, _ in url.deletingLastPathComponent() }
+        return app.pathExtension == "app" ? app : nil
+    }
+
+    /// Called by the helper itself. The startup file goes first, because bootout ends this process.
+    static func uninstall() {
+        try? FileManager.default.removeItem(at: plistURL)
+        launchctl(["bootout", "gui/\(getuid())/\(label)"])
+        exit(0)
+    }
+
     static func install() throws {
         guard !isTemporaryLocation(Bundle.main.bundlePath) else { return }
 
@@ -180,6 +232,8 @@ enum KeepAliveAgent {
             "LimitLoadToSessionType": "Aqua",
             // Lets System Settings › Login Items show the helper as part of Wally.
             "AssociatedBundleIdentifiers": appBundleID,
+            // Changes with every version, so opening an updated Wally restarts the helper on the new code.
+            "EnvironmentVariables": ["WALLY_VERSION": version],
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         let changed = (try? Data(contentsOf: plistURL)) != data

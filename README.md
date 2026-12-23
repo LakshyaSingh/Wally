@@ -56,7 +56,7 @@ You can change these in Settings.
 
 ## Good to know
 
-- **A small helper runs in the background.** It keeps your wallpaper in place after you quit Wally.
+- **A small helper runs in the background.** It keeps your wallpaper in place after you quit Wally. When you move Wally to the Trash, the helper removes itself too.
 - **Wally tidies macOS's wallpaper list.** Changing wallpaper makes macOS store a separate entry for every Space, and these pile up over time. While your Mac is locked, idle or going to sleep, the helper turns "Show on all Spaces" back on, which clears them. This edits a file macOS manages and briefly restarts its wallpaper process.
 - **It uses some private macOS features.** The menu bar and Liquid Glass controls have no public API, so a macOS update could break them.
 - **It has been tested on macOS 27 on Apple silicon.** Earlier versions and Intel Macs should work but haven't been tested. Please [open an issue](https://github.com/LakshyaSingh/Wally/issues) if something is off.
