@@ -42,7 +42,7 @@ Wally isn't notarized by Apple, which needs a paid developer account, so macOS s
 2. Go to **System Settings › Privacy & Security** and scroll down to **Security**.
 3. Click **Open Anyway** next to Wally, then confirm.
 
-You only do this once per download. If you'd rather not, [build it from source](#build-from-source).
+You only do this once per download.
 
 ## Shortcuts
 
@@ -60,28 +60,6 @@ You can change these in Settings.
 - **Wally tidies macOS's wallpaper list.** Changing wallpaper makes macOS store a separate entry for every Space, and these pile up over time. While your Mac is locked, idle or going to sleep, the helper turns "Show on all Spaces" back on, which clears them. This edits a file macOS manages and briefly restarts its wallpaper process.
 - **It uses some private macOS features.** The menu bar and Liquid Glass controls have no public API, so a macOS update could break them.
 - **It has been tested on macOS 27 on Apple silicon.** Earlier versions and Intel Macs should work but haven't been tested. Please [open an issue](https://github.com/LakshyaSingh/Wally/issues) if something is off.
-
-## Uninstall
-
-Quit Wally, then run this in Terminal to stop the helper and remove its startup file:
-
-```bash
-launchctl bootout gui/$(id -u)/local.wally.helper; rm -f ~/Library/LaunchAgents/local.wally.helper.plist
-```
-
-Then move Wally from Applications to the Trash. Your wallpaper library is in `~/Library/Application Support/Wally`. Delete that folder too if you don't want to keep it.
-
-## Build from source
-
-You need Xcode 26 or later.
-
-```bash
-git clone https://github.com/LakshyaSingh/Wally.git
-cd Wally
-./build.sh
-```
-
-This builds Wally and installs it to `/Applications`, replacing any copy already there. To make the DMG without installing anything, run `./build.sh --dmg`.
 
 ## License
 
