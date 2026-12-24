@@ -22,10 +22,11 @@
 - **Same wallpaper on every Space.** It stays put when you switch Spaces, restart, or quit Wally.
 - **Multiple displays.** Show the same picture everywhere, a different one on each display, or one picture spread across all of them.
 - **Smart fit.** Auto picks the better fit for each picture, or choose Fill or Extend and set the focus point yourself.
-- **Slideshow.** Change wallpaper on a timer, with optional shuffle.
+- **Dynamic wallpapers.** Apple-style `.heic` files that change with the time of day, the sun, or light and dark mode work too.
+- **Slideshow.** Change wallpaper on a timer, with optional shuffle. It keeps going after you quit Wally.
 - **Menu bar and glass, per wallpaper.** Wally can remember the menu bar background (macOS 26 or later) and Liquid Glass level (macOS 27) that suit each picture.
 - **Keyboard shortcuts.** Next, previous and random, from any app.
-- **Private.** No account and no tracking. Wally's code makes no network requests.
+- **Private.** No account and no tracking. Wally only goes online to ask GitHub once a day whether there's a new version, and you can turn that off in Settings.
 
 ## Install
 

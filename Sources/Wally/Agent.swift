@@ -13,6 +13,9 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
     private var appearanceWatcher: AppearanceWatcher?
     private var quiet: QuietTime?
     private var appWatch: DispatchSourceFileSystemObject?
+    private var appListWatch: NSKeyValueObservation?
+    private var appWasRunning = false
+    private var nextChange: Timer?
 
     private var appIsRunning: Bool {
         let me = ProcessInfo.processInfo.processIdentifier
@@ -33,10 +36,16 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
             if self.store.adoptCurrentRenders() { self.store.reapplyLastSoon() } else { self.store.applySoon() }
         })
         // Wally just quit: make sure its last choice is on screen, even if it quit before finishing.
-        observers.append(ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.bundleIdentifier == KeepAliveAgent.appBundleID { self?.restore(reason: "Wally quit") }
-        })
+        // (macOS only sends didTerminateApplication for apps with a Dock icon, so watch the list instead.)
+        appWasRunning = appIsRunning
+        appListWatch = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let running = self.appIsRunning
+                if self.appWasRunning && !running { self.restore(reason: "Wally quit") }
+                self.appWasRunning = running
+            }
+        }
         observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.restore(reason: "wake")
         })
@@ -44,7 +53,10 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         appearanceWatcher = AppearanceWatcher { [weak self] dark in
             guard let self, !self.appIsRunning else { return }
             self.store.reloadFromDisk()
-            if self.store.applyAppearance() { self.log("switched to the \(dark ? "Dark" : "Light") mode wallpaper") }
+            if self.store.applyAppearance() || self.store.refreshDynamic() {
+                self.store.saveNow()
+                self.log("switched to the \(dark ? "Dark" : "Light") mode wallpaper")
+            }
         }
         // Puts macOS's wallpaper store back in order at moments you can't see it (screen locked,
         // display asleep, or idle). Runs even while the app is open; only the helper does it when installed.
@@ -98,6 +110,29 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: Slideshows and dynamic wallpapers
+
+    /// Sleeps until the next change is due, instead of checking all the time. The saved state can only change
+    /// while Wally is open, and `restore` runs when it quits, so this never misses an edit.
+    private func scheduleNextChange(notBefore: TimeInterval) {
+        nextChange?.invalidate()
+        nextChange = nil
+        var due = store.nextSlideshowDate
+        if store.hasTimedWallpaper { due = min(due ?? .distantFuture, Date().addingTimeInterval(300)) }
+        guard let due else { return }
+        let timer = Timer(fire: max(due, Date().addingTimeInterval(notBefore)), interval: 0, repeats: false) { [weak self] _ in
+            guard let self, !self.appIsRunning else { return }   // Wally does this itself while it's open
+            self.store.reloadFromDisk()
+            self.store.refreshDisplays()
+            self.store.tick()
+            self.store.saveNow()
+            self.scheduleNextChange(notBefore: 5)
+        }
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        nextChange = timer
+    }
+
     // MARK: Restoring
 
     private var passes: [DispatchWorkItem] = []
@@ -116,6 +151,8 @@ final class AgentDelegate: NSObject, NSApplicationDelegate {
             passes.append(work)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
+        store.reloadFromDisk()
+        scheduleNextChange(notBefore: 10)   // after the passes above
     }
 
     private func pass(_ index: Int, reason: String) {

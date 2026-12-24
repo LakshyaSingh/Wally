@@ -5,10 +5,13 @@ import UniformTypeIdentifiers
 
 enum Renderer {
     static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    /// sRGB for ordinary pictures, Display P3 for ones with richer colors, so those aren't flattened.
+    static func colorSpace(wide: Bool) -> CGColorSpace {
+        CGColorSpace(name: wide ? CGColorSpace.displayP3 : CGColorSpace.sRGB)!
+    }
 
     /// Loads an image honoring EXIF orientation, downsampled so its longest side is at most `maxPixel`.
-    static func loadImage(_ url: URL, maxPixel: CGFloat) -> CGImage? {
+    static func loadImage(_ url: URL, maxPixel: CGFloat, frame: Int = 0) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -16,7 +19,7 @@ enum Renderer {
             kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixel)),
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        return CGImageSourceCreateThumbnailAtIndex(src, frame, opts as CFDictionary)
     }
 
     static func pixelSize(_ url: URL) -> CGSize? {
@@ -29,12 +32,12 @@ enum Renderer {
     }
 
     /// A small, heavily blurred copy used to continue the edges in Extend mode.
-    static func blurred(_ img: CGImage) -> CGImage? {
+    static func blurred(_ img: CGImage, wide: Bool = false) -> CGImage? {
         let maxSide: CGFloat = 320
         let s = min(1, maxSide / CGFloat(max(img.width, img.height)))
         let w = max(1, Int(CGFloat(img.width) * s)), h = max(1, Int(CGFloat(img.height) * s))
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+                                  space: colorSpace(wide: wide), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .medium
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let small = ctx.makeImage() else { return nil }
@@ -43,7 +46,8 @@ enum Renderer {
             .applyingGaussianBlur(sigma: 14)
             .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: -0.06, kCIInputSaturationKey: 1.1])
             .cropped(to: ci.extent)
-        return ciContext.createCGImage(out, from: ci.extent)
+        return wide ? ciContext.createCGImage(out, from: ci.extent, format: .RGBA8, colorSpace: colorSpace(wide: true))
+                    : ciContext.createCGImage(out, from: ci.extent)
     }
 
     static func resolve(_ setting: FitSetting, defaultMode: FitMode, imageSize: CGSize, canvas: CGSize) -> ResolvedFit {
@@ -57,10 +61,10 @@ enum Renderer {
 
     /// Renders `region` (in canvas points, bottom-left origin) of an image laid out on `canvas`.
     static func render(_ img: CGImage, blur: CGImage?, canvas: CGSize, region: CGRect,
-                       outPixels: CGSize, fit: ResolvedFit) -> CGImage? {
+                       outPixels: CGSize, fit: ResolvedFit, wide: Bool = false) -> CGImage? {
         let pw = max(1, Int(outPixels.width.rounded())), ph = max(1, Int(outPixels.height.rounded()))
         guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+                                  space: colorSpace(wide: wide), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.setFillColor(CGColor(gray: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))

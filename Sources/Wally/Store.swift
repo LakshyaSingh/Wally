@@ -86,6 +86,7 @@ final class Store {
     func saveNow() {
         guard let work = saveWork else { return }
         work.perform()
+        work.cancel()   // or the delayed one would write the same thing again later, over newer changes
         saveWork = nil
     }
 
@@ -185,6 +186,7 @@ final class Store {
         case .random: advance(key, .random)
         }
         resetSlideshowClock(key)
+        save()
     }
 
     // MARK: Library management
@@ -302,6 +304,7 @@ final class Store {
         let region: CGRect
         let outPixels: CGSize
         let fit: FitSetting
+        var frame = 0   // which picture of a dynamic wallpaper
     }
 
     private func currentJobs(showing only: Wallpaper? = nil) -> [Job] {
@@ -335,7 +338,35 @@ final class Store {
                                 outPixels: px(d), fit: w.fit))
             }
         }
+        for i in jobs.indices {
+            guard let dynamic = SourceInfo.of(fileURL(jobs[i].wallpaper)).dynamic else { continue }
+            jobs[i].frame = dynamic.frame(dark: Store.systemIsDark)
+        }
         return jobs
+    }
+
+    // MARK: Dynamic wallpapers
+
+    /// Dynamic wallpapers on screen now (or that would be, once Wally's desktop is showing).
+    private var currentDynamic: [DynamicWallpaper] {
+        Set(currentJobs().map { fileURL($0.wallpaper) }).compactMap { SourceInfo.of($0).dynamic }
+    }
+
+    var hasTimedWallpaper: Bool { currentDynamic.contains(where: \.changesWithTime) }
+
+    @ObservationIgnored private var lastDynamicAttempt: Set<URL> = []
+
+    /// Moves a dynamic wallpaper on to the picture for this time of day or appearance, if that has changed.
+    @discardableResult
+    func refreshDynamic() -> Bool {
+        guard !currentDynamic.isEmpty else { return false }
+        let wanted = currentJobs().map { ($0.key, Store.renderURL($0, source: fileURL($0.wallpaper), defaultFit: state.defaultFit, in: renderedDir)) }
+        let urls = Set(wanted.map(\.1))
+        // Trying the same thing twice means it can't be drawn; don't keep at it.
+        guard wanted.contains(where: { lastURLs[$0.0] != $0.1 }), urls != lastDynamicAttempt else { return false }
+        lastDynamicAttempt = urls
+        apply()
+        return true
     }
 
     private static func renderURL(_ j: Job, source: URL, defaultFit: FitMode, in dir: URL) -> URL {
@@ -388,20 +419,22 @@ final class Store {
                 let k = j.outPixels.width / j.region.width
                 need[j.wallpaper.id] = max(need[j.wallpaper.id] ?? 0, max(j.canvas.width, j.canvas.height) * k)
             }
+            let frames = Dictionary(toRender.map { ($0.0.wallpaper.id, $0.0.frame) }, uniquingKeysWith: { a, _ in a })
             var images: [UUID: CGImage] = [:]
             var blurs: [UUID: CGImage] = [:]
             for (id, maxPx) in need {
-                guard let url = urlsByID[id], let img = Renderer.loadImage(url, maxPixel: maxPx) else { continue }
+                guard let url = urlsByID[id], let img = Renderer.loadImage(url, maxPixel: maxPx, frame: frames[id] ?? 0) else { continue }
                 images[id] = img
             }
 
             for (j, url) in toRender {
-                guard let img = images[j.wallpaper.id] else { continue }
+                guard let img = images[j.wallpaper.id], let src = urlsByID[j.wallpaper.id] else { continue }
+                let wide = SourceInfo.of(src).wideColor
                 let fit = Renderer.resolve(j.fit, defaultMode: defaultFit,
                                            imageSize: CGSize(width: img.width, height: img.height), canvas: j.canvas)
-                if case .extend = fit, blurs[j.wallpaper.id] == nil { blurs[j.wallpaper.id] = Renderer.blurred(img) }
+                if case .extend = fit, blurs[j.wallpaper.id] == nil { blurs[j.wallpaper.id] = Renderer.blurred(img, wide: wide) }
                 guard let out = Renderer.render(img, blur: blurs[j.wallpaper.id], canvas: j.canvas, region: j.region,
-                                                outPixels: j.outPixels, fit: fit) else { continue }
+                                                outPixels: j.outPixels, fit: fit, wide: wide) else { continue }
                 if Renderer.writeJPEG(out, to: url) { results.append((j.key, url)) }
             }
 
@@ -542,13 +575,16 @@ final class Store {
         let srcSize = (attrs?[.size] as? Int) ?? 0
         let srcDate = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         func r(_ v: CGFloat) -> String { String(format: "%.1f", Double(v)) }
-        let parts = [
+        var parts = [
             "v1", j.wallpaper.id.uuidString, "\(srcSize)", "\(Int(srcDate))",
             "\(j.fit.mode)", String(format: "%.4f", j.fit.focalX), String(format: "%.4f", j.fit.focalY), "\(defaultFit)",
             r(j.canvas.width), r(j.canvas.height),
             r(j.region.minX), r(j.region.minY), r(j.region.width), r(j.region.height),
             r(j.outPixels.width), r(j.outPixels.height),
         ]
+        // Added only when they apply, so every other picture keeps the render it already has.
+        if SourceInfo.of(source).wideColor { parts.append("p3") }
+        if j.frame > 0 { parts.append("frame \(j.frame)") }
         let digest = SHA256.hash(data: Data(parts.joined(separator: "|").utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
@@ -596,7 +632,14 @@ final class Store {
 
     /// Where this wallpaper's renders are for the connected displays, with its current crop.
     private func renders(of w: Wallpaper) -> [URL] {
-        currentJobs(showing: w).map { Store.renderURL($0, source: fileURL(w), defaultFit: state.defaultFit, in: renderedDir) }
+        let source = fileURL(w), frames = SourceInfo.of(source).dynamic?.frameCount ?? 1
+        return currentJobs(showing: w).flatMap { job in
+            (0..<frames).map { i in
+                var j = job
+                j.frame = i
+                return Store.renderURL(j, source: source, defaultFit: state.defaultFit, in: renderedDir)
+            }
+        }
     }
 
     /// Deletes renders that can't be needed again (wallpaper removed or cropped differently), a little later
@@ -699,6 +742,12 @@ final class Store {
         ticker?.tolerance = 5
     }
 
+    /// When the next slideshow change is due, if a slideshow is running.
+    var nextSlideshowDate: Date? {
+        let keys = mode == .each ? displays.map(\.id) : ["all"]
+        return keys.compactMap { state.slideshows[$0] }.filter(\.enabled).map { $0.nextDate ?? .distantPast }.min()
+    }
+
     func tick() {
         let now = Date()
         let keys = mode == .each ? displays.map(\.id) : ["all"]
@@ -711,6 +760,6 @@ final class Store {
             state.slideshows[k] = cfg
             changed = true
         }
-        if changed { save(); apply() }
+        if changed { save(); apply() } else { refreshDynamic() }
     }
 }

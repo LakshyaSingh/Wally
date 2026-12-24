@@ -5,6 +5,7 @@ struct SettingsScreen: View {
     @Environment(Store.self) private var store
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    private let updates = UpdateChecker.shared
 
     var body: some View {
         @Bindable var store = store
@@ -72,11 +73,40 @@ struct SettingsScreen: View {
                 }
 
                 Section {
+                    LabeledContent {
+                        if updates.available != nil {
+                            Button("Get It") { updates.openDownloadPage() }
+                        } else {
+                            Button("Check Now") { updates.check() }.disabled(updates.status == .checking)
+                        }
+                    } label: {
+                        Text("Wally \(updates.current)")
+                        Text(updateStatus)
+                    }
+                    Toggle("Check for updates", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+                } header: {
+                    Text("Updates")
+                } footer: {
+                    Text("Asks GitHub once a day. Nothing about you or your Mac is sent.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section {
                     Button("Quit Wally", role: .destructive) { NSApp.terminate(nil) }
                 }
             }
             .formStyle(.grouped)
             .controlSize(.small)
+        }
+    }
+
+    private var updateStatus: String {
+        if let version = updates.available { return "Version \(version) is available" }
+        switch updates.status {
+        case .checking: return "Checking…"
+        case .failed: return "Couldn't check. Try again later."
+        case .upToDate: return "Up to date"
+        case .idle: return updates.latest == nil ? "Not checked yet" : "Up to date"
         }
     }
 

@@ -50,6 +50,7 @@ struct GridScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            UpdateNotice()
             if store.hasMultipleDisplays { DisplayBar() }
             content
         }
@@ -474,6 +475,42 @@ struct ThumbnailCell: View {
     }
 }
 
+// MARK: - Update notice
+
+/// One quiet line above the wallpapers when a newer Wally is out. Closing it hides it until the next version.
+struct UpdateNotice: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let updates = UpdateChecker.shared
+
+    var body: some View {
+        Group {
+            if let version = updates.toAnnounce {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text("Wally \(version) is available").font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Button("Get It") { updates.openDownloadPage() }
+                        .controlSize(.small)
+                        .help("Open the download page in your browser")
+                    Button { updates.dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .help("Hide until the next version")
+                    .accessibilityLabel("Hide this notice")
+                }
+                .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 12).padding(.bottom, 8)
+                .transition(.opacity)
+            }
+        }
+        .animation(.wally(reduceMotion), value: updates.toAnnounce)
+    }
+}
+
 // MARK: - Control strip
 
 /// Floating glass strip: what's on screen now, plus three Control Center–style toggles.
@@ -579,7 +616,10 @@ struct ControlStrip: View {
     private func subtitle(_ cfg: SlideshowConfig) -> String? {
         var parts: [String] = []
         if store.mode == .each, let d = store.displays.first(where: { $0.id == store.activeKey }) { parts.append(d.name) }
-        if store.state.appearance.enabled { parts.append("Follows Light & Dark") }
+        let current = store.wallpaper(store.currentID(for: store.activeKey))
+        let dynamic = current.flatMap { SourceInfo.of(store.fileURL($0)).dynamic }
+        if dynamic?.changesWithTime == true { parts.append("Changes through the day") }
+        if store.state.appearance.enabled || dynamic?.changesWithTime == false { parts.append("Follows Light & Dark") }
         if cfg.enabled { parts.append("Slideshow every \(intervalLabel(cfg.interval))" + (cfg.shuffle ? ", shuffled" : "")) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
