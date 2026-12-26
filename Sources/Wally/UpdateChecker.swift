@@ -1,41 +1,38 @@
 import AppKit
 import Observation
+import Sparkle
 
-/// Asks GitHub once a day whether there is a newer Wally. It never downloads or installs anything:
-/// "Get It" opens the release page in the browser. The request carries nothing about you or your Mac.
+/// Updates, done by Sparkle: it checks once a day, and when you say so it downloads the new version, checks
+/// that it was signed with Wally's update key, replaces the app and opens it again.
+///
+/// A daily check never interrupts. It only fills in `available`, which shows as one line in the panel;
+/// Sparkle's own window appears when you click that line or choose Check for Updates.
 @Observable
-final class UpdateChecker {
+final class UpdateChecker: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static let shared = UpdateChecker()
-    static let repo = "LakshyaSingh/Wally"
-    static let interval: TimeInterval = 86400
 
-    enum Status: Equatable { case idle, checking, upToDate, failed }
-
-    private(set) var status: Status = .idle
-    /// The newest release GitHub has told us about, e.g. "1.2".
-    private(set) var latest: String?
-    private(set) var dismissed: String?
-    var automatic: Bool {
-        didSet {
-            defaults.set(automatic, forKey: "updates.automatic")
-            if automatic { checkIfDue() }
-        }
+    /// The newest version found so far, e.g. "1.4". Remembered, so the line is still there after a restart.
+    private(set) var latest: String? { didSet { defaults.set(latest, forKey: "updates.latest") } }
+    private(set) var dismissed: String? { didSet { defaults.set(dismissed, forKey: "updates.dismissed") } }
+    private(set) var lastChecked: Date?
+    var automatic = true {
+        didSet { if let updater, updater.automaticallyChecksForUpdates != automatic { updater.automaticallyChecksForUpdates = automatic } }
     }
 
     let current: String
+    /// Closes the panel, so it doesn't sit in front of Sparkle's window.
+    @ObservationIgnored var willShowWindow: (() -> Void)?
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let endpoint: URL
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var controller: SPUStandardUpdaterController?
+    private var updater: SPUUpdater? { controller?.updater }
 
     init(current: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-         defaults: UserDefaults = .standard,
-         endpoint: URL = URL(string: "https://api.github.com/repos/\(UpdateChecker.repo)/releases/latest")!) {
+         defaults: UserDefaults = .standard) {
         self.current = current
         self.defaults = defaults
-        self.endpoint = endpoint
-        automatic = defaults.object(forKey: "updates.automatic") as? Bool ?? true
         latest = defaults.string(forKey: "updates.latest")
         dismissed = defaults.string(forKey: "updates.dismissed")
+        super.init()
     }
 
     /// The newer version, if there is one.
@@ -48,62 +45,48 @@ final class UpdateChecker {
     var toAnnounce: String? { available == dismissed ? nil : available }
 
     func start() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.checkIfDue() }
-        // Hourly, so that a failed check (no internet) is tried again; a successful one is good for a day.
-        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkIfDue() }
-        timer?.tolerance = 600
+        // Opened from the disk image there is nothing to update, and a bare binary has no update settings.
+        guard controller == nil, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil,
+              !KeepAliveAgent.isTemporaryLocation(Bundle.main.bundlePath) else { return }
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
+        self.controller = controller
+        let updater = controller.updater
+        updater.userAgentString = "Wally"   // Sparkle would add version numbers
+        // Versions before 1.3 kept this choice themselves.
+        if let old = defaults.object(forKey: "updates.automatic") as? Bool {
+            updater.automaticallyChecksForUpdates = old
+            defaults.removeObject(forKey: "updates.automatic")
+        }
+        do { try updater.start() } catch { NSLog("Wally: updates are off: \(error)") }
+        automatic = updater.automaticallyChecksForUpdates
+        lastChecked = updater.lastUpdateCheckDate
     }
 
-    func checkIfDue() {
-        guard automatic, current != "0" else { return }
-        let age = Date().timeIntervalSince(defaults.object(forKey: "updates.checked") as? Date ?? .distantPast)
-        if age >= UpdateChecker.interval || age < 0 { check() }
-    }
-
+    /// Opens Sparkle's window: the new version and its notes, or "You're up to date".
     func check() {
-        guard status != .checking else { return }
-        status = .checking
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Wally", forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)   // no cookies, nothing stored
-        session.dataTask(with: request) { [weak self] data, response, _ in
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let version = ok ? data.flatMap(UpdateChecker.version(fromRelease:)) : nil
-            DispatchQueue.main.async { self?.finish(version) }
-        }.resume()
-        session.finishTasksAndInvalidate()
+        guard let updater else { return }
+        willShowWindow?()
+        updater.checkForUpdates()
     }
 
-    private func finish(_ version: String?) {
-        guard let version else { status = .failed; return }
-        latest = version
-        defaults.set(version, forKey: "updates.latest")
-        defaults.set(Date(), forKey: "updates.checked")
-        status = .upToDate
+    func dismiss() { dismissed = available }
+
+    // MARK: Sparkle
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) { latest = item.displayVersionString }
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) { latest = nil }
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        lastChecked = updater.lastUpdateCheckDate
+    }
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { dismissed = item.displayVersionString }
     }
 
-    func dismiss() {
-        dismissed = available
-        defaults.set(dismissed, forKey: "updates.dismissed")
-    }
-
-    /// Always our own release page, built here and not taken from the reply.
-    func openDownloadPage() {
-        guard let version = available,
-              let url = URL(string: "https://github.com/\(UpdateChecker.repo)/releases/tag/v\(version)") else { return }
-        NSWorkspace.shared.open(url)
-    }
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+    /// Daily checks: no window, the line in the panel is the reminder.
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool { false }
 
     // MARK: Versions
-
-    /// The version in GitHub's reply. Anything that isn't plain numbers and dots is ignored.
-    static func version(fromRelease data: Data) -> String? {
-        guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tag = reply["tag_name"] as? String else { return nil }
-        let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        return version.range(of: "^[0-9]{1,5}(\\.[0-9]{1,5}){0,3}$", options: .regularExpression) == nil ? nil : version
-    }
 
     static func isNewer(_ a: String, than b: String) -> Bool {
         let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }

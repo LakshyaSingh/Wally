@@ -97,8 +97,7 @@ struct GridScreen: View {
                 Button("Settings…") { store.route = .settings }.keyboardShortcut(",", modifiers: .command)
                 Button("Show Library in Finder") { NSWorkspace.shared.open(store.libraryDir) }
                 Divider()
-                // Updates is the first section in Settings, so the answer shows right there.
-                Button("Check for Updates…") { store.route = .settings; UpdateChecker.shared.check() }
+                Button("Check for Updates…") { UpdateChecker.shared.check() }
                 Button("Quit Wally") { NSApp.terminate(nil) }.keyboardShortcut("q", modifiers: .command)
             } label: {
                 Image(systemName: "ellipsis")
@@ -486,9 +485,9 @@ struct UpdateNotice: View {
                         .accessibilityHidden(true)
                     Text("Wally \(version) is available").font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Button("Get It") { updates.openDownloadPage() }
+                    Button("Update…") { updates.check() }
                         .controlSize(.small)
-                        .help("Open the download page in your browser")
+                        .help("See what's new and install it")
                     Button { updates.dismiss() } label: {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                             .frame(width: 20, height: 20).contentShape(Rectangle())

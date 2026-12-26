@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             if !self.store.applyAppearance() { self.store.refreshDynamic() }
         }
+        UpdateChecker.shared.willShowWindow = { [weak self] in self?.popover.performClose(nil) }
         UpdateChecker.shared.start()
         // The helper tidies macOS's wallpaper store when it's installed; otherwise the app does.
         quiet = QuietTime(beforeSleep: { [weak self] in
@@ -129,7 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem.button, !popover.isShown else { return }
         store.refreshDisplays()
         store.refreshMenuBarBackground()
-        UpdateChecker.shared.checkIfDue()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()

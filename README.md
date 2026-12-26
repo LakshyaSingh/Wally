@@ -43,7 +43,7 @@ Wally isn't notarized by Apple, which needs a paid developer account, so macOS s
 2. Go to **System Settings › Privacy & Security** and scroll down to **Security**.
 3. Click **Open Anyway** next to Wally, then confirm.
 
-You only do this once per download.
+You only do this once. After that, Wally updates itself: when there's a new version, click **Update…** in its panel.
 
 ## Shortcuts
 
@@ -61,6 +61,10 @@ You can change these in Settings.
 - **Wally tidies macOS's wallpaper list.** Changing wallpaper makes macOS store a separate entry for every Space, and these pile up over time. While your Mac is locked, idle or going to sleep, the helper turns "Show on all Spaces" back on, which clears them. This edits a file macOS manages and briefly restarts its wallpaper process.
 - **It uses some private macOS features.** The menu bar and Liquid Glass controls have no public API, so a macOS update could break them.
 - **It has been tested on macOS 27 on Apple silicon.** Earlier versions and Intel Macs should work but haven't been tested. Please [open an issue](https://github.com/LakshyaSingh/Wally/issues) if something is off.
+
+## Credits
+
+Updates are handled by [Sparkle](https://sparkle-project.org).
 
 ## License
 

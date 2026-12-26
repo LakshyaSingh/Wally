@@ -1,11 +1,20 @@
 #!/bin/zsh
 # Builds Wally, ad-hoc signs it and installs it into /Applications.
 #   ./build.sh           build for this Mac and install (replaces /Applications/Wally.app)
-#   ./build.sh --dmg     build for Apple silicon and Intel, and make build/Wally-<version>.dmg; installs nothing
+#   ./build.sh --dmg     build for Apple silicon and Intel, and make build/Wally-<version>.dmg and
+#                        build/appcast.xml; installs nothing
+#
+# To release: raise VERSION and BUILD, rewrite RELEASE_NOTES.md, run ./build.sh --dmg, then upload BOTH files
+# to a GitHub release tagged v<version>. Without appcast.xml in the latest release, nobody can update.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.2"
+VERSION="1.3"
+BUILD=8   # Sparkle compares this number, so it must go up with every release
+FEED="https://github.com/LakshyaSingh/Wally/releases/latest/download/appcast.xml"
+# Public half of the key that signs updates. The private half is only in the login keychain ("wally").
+UPDATE_KEY="YsaZCLW9CKBBQ5LtfNMQ6DyQwZ2/x/ETDgshGClzXKc="
+SPARKLE=".build/artifacts/sparkle/Sparkle"
 DMG=0
 ARCHS=()
 if [[ "${1:-}" == "--dmg" ]]; then
@@ -28,6 +37,13 @@ strip -S "$APP/Contents/MacOS/Wally"
 if LC_ALL=C grep -aqF "$HOME" "$APP/Contents/MacOS/Wally"; then
     echo "error: the app still contains paths from $HOME"; exit 1
 fi
+cp "$SPARKLE/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
+
+# Sparkle does the updates. Its XPC services are only for sandboxed apps, and headers are for building.
+mkdir -p "$APP/Contents/Frameworks"
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+ditto "$SPARKLE/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$FRAMEWORK"
+rm -rf "$FRAMEWORK"/{XPCServices,Headers,PrivateHeaders,Modules} "$FRAMEWORK"/Versions/B/{XPCServices,Headers,PrivateHeaders,Modules}
 [[ -f Resources/AppIcon.icns ]] || swift scripts/make_icon.swift
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
@@ -66,6 +82,9 @@ fi
 HELPER="$APP/Contents/Library/LoginItems/WallyHelper.app"
 mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
 cp "$APP/Contents/MacOS/Wally" "$HELPER/Contents/MacOS/Wally"
+# Where each copy finds Sparkle.framework (the helper never uses it, but it's the same binary).
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Wally" 2>/dev/null
+install_name_tool -add_rpath "@executable_path/../../../../../Frameworks" "$HELPER/Contents/MacOS/Wally" 2>/dev/null
 # Same icon as Wally, for the "background item added" notification and System Settings.
 cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
 [[ -f "$APP/Contents/Resources/Assets.car" ]] && cp "$APP/Contents/Resources/Assets.car" "$HELPER/Contents/Resources/"
@@ -121,14 +140,26 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>SUFeedURL</key><string></string>
+    <key>SUPublicEDKey</key><string></string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUAllowsPackageUpdates</key><false/>
 </dict>
 </plist>
 PLIST
 
 for INFO in "$APP/Contents/Info.plist" "$HELPER/Contents/Info.plist"; do
-    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$INFO"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$INFO"
 done
-codesign --force --deep --sign - "$APP"
+/usr/libexec/PlistBuddy -c "Set :SUFeedURL $FEED" -c "Set :SUPublicEDKey $UPDATE_KEY" "$APP/Contents/Info.plist"
+# From the inside out: each signature covers the ones before it.
+for ITEM in "$FRAMEWORK/Versions/B/Autoupdate" "$FRAMEWORK/Versions/B/Updater.app" "$FRAMEWORK" "$HELPER" "$APP"; do
+    codesign --force --sign - "$ITEM"
+done
+codesign --verify --deep --strict "$APP"
 echo "Built $PWD/$APP"
 
 if [[ $DMG = 1 ]]; then
@@ -145,6 +176,7 @@ if [[ $DMG = 1 ]]; then
     hdiutil create -volname "Wally" -srcfolder "$STAGE" -format UDZO -fs HFS+ -quiet "$OUT"
     rm -rf "$STAGE" "$APP"   # leave no second copy of Wally for Launch Services to find
     echo "Made $PWD/$OUT"
+    scripts/make_appcast.sh "$OUT" "$VERSION" "$BUILD" build/appcast.xml
     exit 0
 fi
 
