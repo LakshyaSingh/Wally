@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var observers: [NSObjectProtocol] = []
     private var appearanceWatcher: AppearanceWatcher?
     private var quiet: QuietTime?
+    private let welcome = WelcomeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -89,6 +90,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         // Re-render for the current displays on launch (resolution may have changed while quit).
         if !store.applyAppearance(), !store.state.assignments.isEmpty { store.apply() }
+
+        showWelcomeIfNeeded()
+    }
+
+    private func showWelcomeIfNeeded() {
+        guard let page = WelcomeWindow.page(hasWallpapers: !store.state.wallpapers.isEmpty) else { return }
+        welcome.show(page) { [weak self] urls in
+            if !urls.isEmpty { self?.store.importURLs(urls) }
+            // Opening the panel also shows where Wally lives.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.showPopover() }
+        }
+    }
+
+    /// Wally was opened again while running (from Applications or Spotlight): show the panel, not nothing.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        welcome.isOpen ? welcome.bringToFront() : showPopover()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) { store.saveNow() }

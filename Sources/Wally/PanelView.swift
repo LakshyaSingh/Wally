@@ -214,14 +214,8 @@ struct GridScreen: View {
     }
 
     private func addImages() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = true
-        panel.allowedContentTypes = [.image, .folder]
-        panel.prompt = "Add"
-        NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK { store.importURLs(panel.urls) }
+        let urls = pickImages()
+        if !urls.isEmpty { store.importURLs(urls) }
     }
 }
 

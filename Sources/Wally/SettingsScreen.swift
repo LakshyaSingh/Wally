@@ -1,9 +1,8 @@
 import SwiftUI
-import ServiceManagement
 
 struct SettingsScreen: View {
     @Environment(Store.self) private var store
-    @State private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var openAtLogin = LoginItem.isOn
     @State private var loginError: String?
     private let updates = UpdateChecker.shared
 
@@ -153,13 +152,8 @@ struct SettingsScreen: View {
     }
 
     private func setLogin(_ on: Bool) {
-        do {
-            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            loginError = nil
-        } catch {
-            loginError = "Couldn't change login item: \(error.localizedDescription)"
-            openAtLogin = SMAppService.mainApp.status == .enabled
-        }
+        loginError = LoginItem.set(on)
+        if loginError != nil { openAtLogin = LoginItem.isOn }
     }
 }
 

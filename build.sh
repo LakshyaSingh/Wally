@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.1.1"
+VERSION="1.2"
 DMG=0
 ARCHS=()
 if [[ "${1:-}" == "--dmg" ]]; then
@@ -23,6 +23,11 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Wally"
+# Drop the debug records: they hold the full path of every source file, including the home folder's name.
+strip -S "$APP/Contents/MacOS/Wally"
+if LC_ALL=C grep -aqF "$HOME" "$APP/Contents/MacOS/Wally"; then
+    echo "error: the app still contains paths from $HOME"; exit 1
+fi
 [[ -f Resources/AppIcon.icns ]] || swift scripts/make_icon.swift
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
@@ -60,7 +65,7 @@ fi
 # launch the real app.)
 HELPER="$APP/Contents/Library/LoginItems/WallyHelper.app"
 mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
-cp "$BIN" "$HELPER/Contents/MacOS/Wally"
+cp "$APP/Contents/MacOS/Wally" "$HELPER/Contents/MacOS/Wally"
 # Same icon as Wally, for the "background item added" notification and System Settings.
 cp "$APP/Contents/Resources/AppIcon.icns" "$HELPER/Contents/Resources/"
 [[ -f "$APP/Contents/Resources/Assets.car" ]] && cp "$APP/Contents/Resources/Assets.car" "$HELPER/Contents/Resources/"
@@ -76,7 +81,7 @@ cat > "$HELPER/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>Wally</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
 </dict>
@@ -112,7 +117,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -130,9 +135,14 @@ if [[ $DMG = 1 ]]; then
     STAGE="$(mktemp -d)"
     ditto "$APP" "$STAGE/Wally.app"
     ln -s /Applications "$STAGE/Applications"
+    # The installer window: a background (scripts/make_dmg_background.swift) and Finder's saved layout.
+    # The layout only applies to a volume named exactly "Wally", so keep the version out of the name.
+    mkdir "$STAGE/.background"
+    cp Resources/dmg/background.tiff "$STAGE/.background/"
+    cp Resources/dmg/DS_Store "$STAGE/.DS_Store"
     OUT="build/Wally-$VERSION.dmg"
     rm -f "$OUT"
-    hdiutil create -volname "Wally $VERSION" -srcfolder "$STAGE" -format UDZO -fs HFS+ -quiet "$OUT"
+    hdiutil create -volname "Wally" -srcfolder "$STAGE" -format UDZO -fs HFS+ -quiet "$OUT"
     rm -rf "$STAGE" "$APP"   # leave no second copy of Wally for Launch Services to find
     echo "Made $PWD/$OUT"
     exit 0

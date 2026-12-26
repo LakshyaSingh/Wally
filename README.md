@@ -33,7 +33,7 @@
 1. Download the DMG from the [latest release](https://github.com/LakshyaSingh/Wally/releases/latest) and open it.
 2. Drag **Wally** onto the **Applications** folder.
 3. Open Wally from Applications. macOS will block it the first time. See below.
-4. Look for Wally's icon in the menu bar. There is no Dock icon.
+4. Follow the short welcome, then look for Wally's icon in the menu bar. There is no Dock icon.
 
 ### The first time you open it
 
