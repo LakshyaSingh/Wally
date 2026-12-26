@@ -22,6 +22,25 @@ struct SettingsScreen: View {
 
             Form {
                 Section {
+                    LabeledContent {
+                        if updates.available != nil {
+                            Button("Get It") { updates.openDownloadPage() }
+                        } else {
+                            Button("Check Now") { updates.check() }.disabled(updates.status == .checking)
+                        }
+                    } label: {
+                        Text("Wally \(updates.current)")
+                        Text(updateStatus)
+                    }
+                    Toggle("Check for updates", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+                } header: {
+                    Text("Updates")
+                } footer: {
+                    Text("Asks GitHub once a day. Nothing about you or your Mac is sent.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section {
                     Toggle("Open at login", isOn: $openAtLogin)
                         .onChange(of: openAtLogin) { _, on in setLogin(on) }
                     if let loginError {
@@ -70,25 +89,6 @@ struct SettingsScreen: View {
                         Button("Show in Finder") { NSWorkspace.shared.open(store.libraryDir) }
                     }
                     LabeledContent("Wallpapers", value: "\(store.state.wallpapers.count)")
-                }
-
-                Section {
-                    LabeledContent {
-                        if updates.available != nil {
-                            Button("Get It") { updates.openDownloadPage() }
-                        } else {
-                            Button("Check Now") { updates.check() }.disabled(updates.status == .checking)
-                        }
-                    } label: {
-                        Text("Wally \(updates.current)")
-                        Text(updateStatus)
-                    }
-                    Toggle("Check for updates", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
-                } header: {
-                    Text("Updates")
-                } footer: {
-                    Text("Asks GitHub once a day. Nothing about you or your Mac is sent.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Section {

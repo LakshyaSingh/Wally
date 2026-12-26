@@ -97,6 +97,8 @@ struct GridScreen: View {
                 Button("Settings…") { store.route = .settings }.keyboardShortcut(",", modifiers: .command)
                 Button("Show Library in Finder") { NSWorkspace.shared.open(store.libraryDir) }
                 Divider()
+                // Updates is the first section in Settings, so the answer shows right there.
+                Button("Check for Updates…") { store.route = .settings; UpdateChecker.shared.check() }
                 Button("Quit Wally") { NSApp.terminate(nil) }.keyboardShortcut("q", modifiers: .command)
             } label: {
                 Image(systemName: "ellipsis")
